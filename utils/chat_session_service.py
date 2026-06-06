@@ -88,6 +88,15 @@ class ChatSessionService:
             new_session["title"] = self._session_title_from_messages(new_session["messages"])
         return new_session
 
+    def rename_session(self, session_id: str, new_title: str) -> dict | None:
+        """重命名指定会话。"""
+        for session in self.sessions:
+            if session["id"] == session_id:
+                session["title"] = new_title
+                session["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                return session
+        return None
+
     def delete_session(self, session_id: str) -> list[dict]:
         """删除指定会话。"""
         self.sessions = [session for session in self.sessions if session["id"] != session_id]

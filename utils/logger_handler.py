@@ -37,16 +37,19 @@ def get_logger(
     logger.addHandler(console_handler)
 
     #  文件Handler
+    # logger启动时创建一个日志文件
     if not log_file:
         log_file = os.path.join(
             LOG_ROOT,
-            f"{name}_{datetime.now().strftime('%H%M%S')}.log",
+            f"{name}_{datetime.now().strftime('%H%M')}.log",
         )
 
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setLevel(file_level)
+    file_handler.setLevel(file_level)  # 文件日志级别，大于等于级别的日志才会输出
     file_handler.setFormatter(DEFAULT_LOG_FORMAT)
     logger.addHandler(file_handler)
+
+    logger.info("logger 启动了")
 
     return logger
 

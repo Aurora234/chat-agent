@@ -17,9 +17,8 @@ from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-import json
 
 from utils.bootstrap import validate_runtime
 from utils.chat_session_service import ChatSessionService
@@ -122,7 +121,7 @@ async def health_check():
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, ):
     """
     普通聊天接口（一次性返回完整回复）。
 
@@ -140,12 +139,10 @@ async def chat(req: ChatRequest):
     messages = session.get("messages", [])
     prompt = {"messages": list(messages)}  # 浅拷贝，避免迭代中修改
 
-    # 3. 流式调用 agent，收集全部片段
+    # 3. 调用 agent，同步获取最终回复
     try:
-        response_chunks = []
-        for chunk in agent.execute_stream(prompt):
-            response_chunks.append(chunk)
-        full_reply = "".join(response_chunks).strip()
+        print("prompt:", prompt)
+        full_reply = agent.execute(prompt)
     except Exception as e:
         logger.error(f"Agent 执行失败: {e}", exc_info=True)
         full_reply = "服务暂时不可用，请稍后重试。"
@@ -156,71 +153,6 @@ async def chat(req: ChatRequest):
     chat_session_service.save()
 
     return ChatResponse(reply=full_reply, sessionId=session_id)
-
-
-@app.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest):
-    """
-    流式聊天接口（Server-Sent Events）。
-
-    前端调用示例：
-        const response = await fetch('http://localhost:3000/api/chat/stream', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: '...' })
-        });
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            console.log(decoder.decode(value));
-        }
-    """
-    session = _get_or_create_session(req.sessionId)
-    session_id = session["id"]
-
-    # 写入用户消息
-    user_msg = {"role": "user", "content": req.message}
-    chat_session_service.update_session_messages(session_id, user_msg)
-
-    messages = session.get("messages", [])
-    prompt = {"messages": list(messages)}
-
-    async def event_generator():
-        full_reply = []
-        try:
-            # 先发送 sessionId
-            yield f"event: meta\ndata: {json.dumps({'sessionId': session_id})}\n\n"
-
-            for chunk in agent.execute_stream(prompt):
-                full_reply.append(chunk)
-                # SSE 格式：data 字段为 JSON 字符串
-                yield f"data: {json.dumps({'content': chunk})}\n\n"
-
-            # 发送结束信号
-            yield "event: done\ndata: {}\n\n"
-
-        except Exception as e:
-            logger.error(f"流式执行失败: {e}", exc_info=True)
-            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
-        finally:
-            # 流结束后落盘
-            reply_text = "".join(full_reply).strip()
-            if reply_text:
-                assistant_msg = {"role": "assistant", "content": reply_text}
-                chat_session_service.update_session_messages(session_id, assistant_msg)
-                chat_session_service.save()
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",  # 禁用 nginx 缓冲
-        },
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +184,16 @@ async def get_session(session_id: str):
         if s["id"] == session_id:
             return {"session": s}
     return JSONResponse({"error": "会话不存在"}, status_code=404)
+
+
+@app.put("/api/sessions/{session_id}")
+async def rename_session(session_id: str, title: str):
+    """重命名指定会话。"""
+    updated = chat_session_service.rename_session(session_id, title)
+    if updated is None:
+        return JSONResponse({"error": "会话不存在"}, status_code=404)
+    chat_session_service.save()
+    return {"session": updated}
 
 
 @app.post("/api/sessions")

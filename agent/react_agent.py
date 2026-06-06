@@ -46,6 +46,23 @@ class ReactAgent:
         )
 
 
+    def execute(self, prompt):
+        """
+        非流式执行，直接返回最终 AI 回复文本。
+        :param prompt: {"messages": [...]}
+        :return: str — 最后一条 AI 消息的文本内容
+        """
+        result = self.agent.invoke(input=prompt, context={"report": False})
+        messages = result.get('messages', [])
+        # 从后往前找最后一条有内容的 AI 消息
+        # for msg in reversed(messages):
+        #     if getattr(msg, 'type', '') == 'ai' and msg.content:
+        #         return msg.content.strip()
+        if messages:
+            print("-"*30)
+            print(messages[-1])
+        return messages[-1].content.strip()
+
     def execute_stream(self, prompt):
         """
         执行流式执行
