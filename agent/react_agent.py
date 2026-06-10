@@ -14,10 +14,10 @@ from agent.tools.agent_tools import (
 )
 from agent.tools.middleware import monitor_tool, log_before_model, report_prompt_switch
 from agent.tools.model_monitor import model_guard, token_collector, tool_guard, monitor_summary
+from agent.tools.conversation_summarizer import conversation_summarizer
 from model.factory import chat_model
 from utils.prompt_loader import load_system_prompt
 
-from utils.chat_session_service import ChatSessionService
 
 
 class ReactAgent:
@@ -35,6 +35,7 @@ class ReactAgent:
             fetch_latest_external_data
         ]
         self.middlewares = [
+            conversation_summarizer,  # 记忆层：对话超 30 轮时压缩前 50% 为摘要
             model_guard,        # 监控层：模型调用前计数/计时/防死循环
             monitor_tool,
             log_before_model,

@@ -191,6 +191,7 @@ def monitor_summary(state: dict, runtime: Any) -> None:
         f"[monitor_summary] ======== 监控汇总 ========"
     )
     logger.info(
+        f"[monitor_summary] 监控时间: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ctx['start_time']))} | "
         f"[monitor_summary] 总耗时: {elapsed:.1f}s | "
         f"模型调用: {ctx['model_calls']}次 | "
         f"工具调用: {ctx['tool_calls']}次 | "
