@@ -13,6 +13,7 @@ from agent.tools.agent_tools import (
     fetch_latest_external_data
 )
 from agent.tools.middleware import monitor_tool, log_before_model, report_prompt_switch
+from agent.tools.model_monitor import model_guard, token_collector, tool_guard, monitor_summary
 from model.factory import chat_model
 from utils.prompt_loader import load_system_prompt
 
@@ -34,9 +35,13 @@ class ReactAgent:
             fetch_latest_external_data
         ]
         self.middlewares = [
+            model_guard,        # 监控层：模型调用前计数/计时/防死循环
             monitor_tool,
             log_before_model,
-            report_prompt_switch
+            report_prompt_switch,
+            tool_guard,         # 监控层：工具调用前计数/防连续工具死循环
+            token_collector,    # 监控层：模型调用后收集 token 消耗
+            monitor_summary,    # 监控层：agent 执行完毕汇总日志
         ]
         self.agent = create_agent(
             model=chat_model,
@@ -55,13 +60,10 @@ class ReactAgent:
         result = self.agent.invoke(input=prompt, context={"report": False})
         messages = result.get('messages', [])
         # 从后往前找最后一条有内容的 AI 消息
-        # for msg in reversed(messages):
-        #     if getattr(msg, 'type', '') == 'ai' and msg.content:
-        #         return msg.content.strip()
-        if messages:
-            print("-"*30)
-            print(messages[-1])
-        return messages[-1].content.strip()
+        for msg in reversed(messages):
+            if getattr(msg, 'type', '') == 'ai' and msg.content:
+                return msg.content.strip()
+        return ""
 
     def execute_stream(self, prompt):
         """

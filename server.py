@@ -121,7 +121,7 @@ async def health_check():
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest, ):
+async def chat(req: ChatRequest):
     """
     普通聊天接口（一次性返回完整回复）。
 
@@ -141,7 +141,6 @@ async def chat(req: ChatRequest, ):
 
     # 3. 调用 agent，同步获取最终回复
     try:
-        print("prompt:", prompt)
         full_reply = agent.execute(prompt)
     except Exception as e:
         logger.error(f"Agent 执行失败: {e}", exc_info=True)
