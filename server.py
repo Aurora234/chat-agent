@@ -13,15 +13,16 @@ FastAPI 服务器 —— 为前端提供 REST API，让 ReactAgent 支持前后�
 """
 
 from contextlib import asynccontextmanager
-from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
 from utils.bootstrap import validate_runtime
 from utils.chat_session_service import ChatSessionService
+from utils.data_model import ChatRequest, ChatResponse
+from service.file_upload_service import FileUploadService
+from service.chat_service import ChatService
 from utils.logger_handler import logger
 from agent.react_agent import ReactAgent
 
@@ -46,9 +47,11 @@ if not chat_session_service.sessions:
     chat_session_service.create_session()
     chat_session_service.save()
 
-# Agent 初始化较重（模型、工具、中间件），放在 lifespan 里更干净，
-# 但保持与 Streamlit 一致，这里也直接初始化。
-agent = ReactAgent()
+file_upload_service = FileUploadService()
+chat_service = ChatService(chat_session_service, file_upload_service)
+
+# agent 在 lifespan 中初始化，路由通过 request.app.state.agent 获取。
+# 启动自检在 lifespan 之前完成，确保环境就绪后再加载模型。
 
 # ---------------------------------------------------------------------------
 # FastAPI 应用 & CORS
@@ -59,6 +62,8 @@ agent = ReactAgent()
 async def lifespan(app: FastAPI):
     """应用生命周期：启动 / 关闭时的钩子。"""
     logger.info("🚀 FastAPI 服务器已启动，端口 3000")
+    app.state.agent = ReactAgent()
+    logger.info("🤖 Agent 初始化完成")
     yield
     logger.info("🛑 FastAPI 服务器正在关闭...")
 
@@ -74,40 +79,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ---------------------------------------------------------------------------
-# 请求 / 响应模型
-# ---------------------------------------------------------------------------
-
-
-class ChatRequest(BaseModel):
-    message: str
-    sessionId: Optional[str] = None  # 不传则使用默认会话
-
-
-class ChatResponse(BaseModel):
-    reply: str
-    sessionId: str
-
-
-# ---------------------------------------------------------------------------
-# 工具函数
-# ---------------------------------------------------------------------------
-
-
-def _get_or_create_session(session_id: Optional[str]) -> dict:
-    """根据 sessionId 获取会话；不存在或未提供则使用最新的那个。"""
-    if session_id:
-        for s in chat_session_service.sessions:
-            if s["id"] == session_id:
-                return s
-    # 兜底：返回最新会话
-    if chat_session_service.sessions:
-        return chat_session_service.sessions[0]
-    # 极端情况：没有任何会话，当场建一个
-    new_s = chat_session_service.create_session()
-    chat_session_service.save()
-    return new_s
-
 
 # ---------------------------------------------------------------------------
 # API 路由
@@ -121,37 +92,59 @@ async def health_check():
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
     """
     普通聊天接口（一次性返回完整回复）。
 
     前端调用示例：
         axios.post('/api/chat', { message: '你家扫地机器人多少钱？' })
     """
-    session = _get_or_create_session(req.sessionId)
-    session_id = session["id"]
+    result = chat_service.handle_chat(
+        message=req.message,
+        agent=request.app.state.agent,
+        session_id=req.sessionId,
+        file_ids=req.fileIds,
+    )
+    return ChatResponse(reply=result["reply"], sessionId=result["sessionId"])
 
-    # 1. 写入用户消息
-    user_msg = {"role": "user", "content": req.message}
-    chat_session_service.update_session_messages(session_id, user_msg)
 
-    # 2. 组装 agent 入参（带完整历史）
-    messages = session.get("messages", [])
-    prompt = {"messages": list(messages)}  # 浅拷贝，避免迭代中修改
+# ---------------------------------------------------------------------------
+# 文件上传 API
+# ---------------------------------------------------------------------------
 
-    # 3. 调用 agent，同步获取最终回复
+
+@app.post("/api/files/upload")
+async def upload_file(file: UploadFile = File(...)):
+    """
+    上传 txt/pdf 文件，后端解析提取文本并缓存。
+
+    前端调用示例：
+        const form = new FormData()
+        form.append('file', file)
+        axios.post('/api/files/upload', form)
+    """
     try:
-        full_reply = agent.execute(prompt)
+        file_info = await file_upload_service.process_upload(file)
+        return {"file": file_info}
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
     except Exception as e:
-        logger.error(f"Agent 执行失败: {e}", exc_info=True)
-        full_reply = "服务暂时不可用，请稍后重试。"
+        logger.error(f"[upload] 未知错误: {e}", exc_info=True)
+        return JSONResponse({"error": "服务器内部错误"}, status_code=500)
 
-    # 4. 写入助手回复
-    assistant_msg = {"role": "assistant", "content": full_reply}
-    chat_session_service.update_session_messages(session_id, assistant_msg)
-    chat_session_service.save()
 
-    return ChatResponse(reply=full_reply, sessionId=session_id)
+@app.delete("/api/files/{file_id}")
+async def delete_file(file_id: str):
+    """
+    移除已上传文件的缓存（用户取消上传时调用）。
+
+    前端调用示例：
+        axios.delete(`/api/files/${fileId}`)
+    """
+    deleted = file_upload_service.remove_file_content(file_id)
+    return {"deleted": deleted}
 
 
 # ---------------------------------------------------------------------------

@@ -12,11 +12,18 @@ const instance = axios.create({
 export interface ChatRequest {
   message: string
   sessionId?: string
+  fileIds?: string[]
 }
 
 export interface ChatResponse {
   reply: string
   sessionId: string
+}
+
+export interface UploadedFile {
+  id: string
+  name: string
+  size: number
 }
 
 export interface SessionMeta {
@@ -49,12 +56,26 @@ export interface HealthStatus {
 // 聊天
 // ============================================================================
 
-/** 发送消息，返回 AI 回复。可传入 sessionId 维持多轮对话。 */
-export async function sendMessage(message: string, sessionId?: string): Promise<ChatResponse> {
+/** 发送消息，返回 AI 回复。可传入 sessionId 维持多轮对话，fileIds 引用已上传文件。 */
+export async function sendMessage(message: string, sessionId?: string, fileIds?: string[]): Promise<ChatResponse> {
   const body: ChatRequest = { message }
   if (sessionId) body.sessionId = sessionId
+  if (fileIds && fileIds.length > 0) body.fileIds = fileIds
   const { data } = await instance.post<ChatResponse>('/api/chat', body)
   return data
+}
+
+/** 上传文件，返回文件标识。支持进度回调。 */
+export async function uploadFile(file: File, onProgress?: (pct: number) => void): Promise<UploadedFile> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await instance.post<{ file: UploadedFile }>('/api/files/upload', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: (e) => {
+      if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
+    }
+  })
+  return data.file
 }
 
 // ============================================================================
@@ -87,6 +108,12 @@ export async function createSession(title: string = '新对话'): Promise<Sessio
     params: { title }
   })
   return data.session
+}
+
+/** 移除已上传文件的缓存（用户取消上传时调用）。 */
+export async function deleteFile(fileId: string): Promise<boolean> {
+  const { data } = await instance.delete<{ deleted: boolean }>(`/api/files/${fileId}`)
+  return data.deleted
 }
 
 /** 删除指定会话。 */

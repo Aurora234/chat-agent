@@ -44,7 +44,6 @@ def report_prompt_switch(request:ModelRequest):
     每一次在生成提示词之前，调用此函数，自动切换系统提示词。
     :return:
     """
-    print(request.runtime)
     is_report = request.runtime.context.get("report", False)
 
     if is_report:

@@ -30,12 +30,19 @@ class ChatSessionService:
         self.sessions = []
 
     def _session_title_from_messages(self, messages: list[dict]) -> str:
-        """用第一条用户消息生成会话标题，避免侧边栏全是“新对话”。"""
+        """用第一条用户消息生成会话标题，避免侧边栏全是"新对话"。
+        如有文件注入前缀则截掉，只保留用户原始问题部分。"""
         for message in messages:
             if message.get("role") == "user":
                 content = (message.get("content") or "").strip()
-                if content:
-                    return content[:24] + ("..." if len(content) > 24 else "")
+                if not content:
+                    continue
+                # 文件注入消息格式为 "用户上传了...\n\n---\n用户问题: xxx"
+                # 此时取最后的"用户问题:"之后的原始提问作为标题
+                marker = "用户问题: "
+                if content.startswith("用户上传了以下文件内容") and marker in content:
+                    content = content.rsplit(marker, 1)[-1].strip()
+                return content[:24] + ("..." if len(content) > 24 else "")
         return "新对话"
 
     def load_sessions(self, sessions_path: str = SESSION_STORE_PATH):
@@ -48,6 +55,7 @@ class ChatSessionService:
         try:
             with open(sessions_path, "r", encoding="utf-8") as f:
                 self.sessions = json.load(f)
+                logger.info(f"[load_sessions] 读取历史会话文件成功。")
         except json.JSONDecodeError as e:
             logger.error(f"[load_sessions] 读取历史会话文件失败: {e}")
 
@@ -102,85 +110,3 @@ class ChatSessionService:
         self.sessions = [session for session in self.sessions if session["id"] != session_id]
         self.sort()
         return self.sessions
-
-#
-# def _session_title_from_messages(messages: list[dict]) -> str:
-#     """用第一条用户消息生成会话标题，避免侧边栏全是“新对话”。"""
-#     for message in messages:
-#         if message.get("role") == "user":
-#             content = (message.get("content") or "").strip()
-#             if content:
-#                 return content[:24] + ("..." if len(content) > 24 else "")
-#     return "新对话"
-#
-#
-# def load_sessions() -> list[dict]:
-#     """从本地 JSON 文件读取全部历史会话。"""
-#     os.makedirs(os.path.dirname(SESSION_STORE_PATH), exist_ok=True)
-#     if not os.path.exists(SESSION_STORE_PATH):
-#         return []
-#
-#     with open(SESSION_STORE_PATH, "r", encoding="utf-8") as f:
-#         data = json.load(f)
-#     if not isinstance(data, list):
-#         return []
-#     return data
-#
-#
-# def save_sessions(sessions: list[dict]) -> None:
-#     """把当前会话列表整体写回本地。"""
-#     os.makedirs(os.path.dirname(SESSION_STORE_PATH), exist_ok=True)
-#     with open(SESSION_STORE_PATH, "w", encoding="utf-8") as f:
-#         json.dump(sessions, f, ensure_ascii=False, indent=2)
-#
-#
-# def create_session(title: str = "新对话") -> dict:
-#     """创建一个新的空会话对象。"""
-#     now = datetime.now().isoformat(timespec="seconds")
-#     return {
-#         "id": uuid.uuid4().hex,
-#         "title": title,
-#         "created_at": now,
-#         "updated_at": now,
-#         "messages": [],
-#     }
-#
-#
-# def upsert_session(sessions: list[dict], session: dict) -> list[dict]:
-#     """按 session_id 更新或插入会话。"""
-#     updated = []
-#     found = False
-#     for item in sessions:
-#         if item["id"] == session["id"]:
-#             updated.append(session)
-#             found = True
-#         else:
-#             updated.append(item)
-#     if not found:
-#         updated.append(session)
-#     return updated
-#
-#
-# def sort_sessions(sessions: list[dict]) -> list[dict]:
-#     """按最近更新时间倒序排列，最新会话放最上面。"""
-#     return sorted(sessions, key=lambda item: item.get("updated_at", ""), reverse=True)
-#
-#
-# def update_session_messages(session: dict, messages: list[dict]) -> dict:
-#     """在保留元信息的前提下，刷新会话消息和标题。"""
-#     updated = dict(session)
-#     updated["messages"] = messages
-#     updated["updated_at"] = datetime.now().isoformat(timespec="seconds")
-#     updated["title"] = _session_title_from_messages(messages)
-#     return updated
-#
-#
-# def delete_session(sessions: list[dict], session_id: str) -> list[dict]:
-#     """删除指定会话。"""
-#     return [session for session in sessions if session["id"] != session_id]
-
-# if not sessions:
-#     sessions = sort_sessions(load_sessions())
-#     if not sessions:
-#         sessions = [create_session()]
-#         save_sessions(sessions)
