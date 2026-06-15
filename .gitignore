@@ -6,3 +6,4 @@ settings.json
 CLAUDE.md
 chroma_db/
 __pycache__/
+.env
