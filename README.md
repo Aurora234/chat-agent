@@ -6,8 +6,9 @@
 
 - **智能问答**：基于知识库（pdf/txt）的 RAG 检索回答，覆盖选购、故障、维护等场景
 - **使用报告**：根据外部数据生成用户月度/年度使用报告，包含效率分析、耗材状态、对比数据
-- **多轮对话**：支持上下文记忆的多轮对话，会话持久化存储
+- **多轮对话**：支持上下文记忆的多轮对话，会话持久化存储；超过 30 轮自动压缩历史
 - **前后端分离**：Streamlit 图形界面 + FastAPI REST API，可接入任意前端项目
+- **文件上传**：支持上传 txt/pdf 文件，后端自动解析文本，AI 基于文件内容回答
 - **天气查询**：集成 OpenWeather API，支持全国城市天气实时查询
 
 ## 快速开始
@@ -71,7 +72,7 @@ python -c "from rag.vector_store import VectorStoreService; VectorStoreService()
 
 ### ChromaDB 向量库
 
-向量库持久化在 `chroma_db/` 目录，可通过 Python 直接查询：
+向量库持久化在 `chroma_db/` 目录（底层为 SQLite 文件 `chroma.sqlite3`），可通过 Python 直接查询：
 
 ```python
 from rag.vector_store import VectorStoreService
@@ -137,6 +138,10 @@ agent_project/
 │       ├── model_monitor.py  # 监控层（token追踪、响应时间、防死循环）
 │       └── conversation_summarizer.py  # 记忆层（长对话自动摘要压缩）
 │
+├── service/                  # 服务层（业务逻辑）
+│   ├── chat_service.py       # 聊天服务（会话获取、文件注入、Agent调用、落盘）
+│   └── file_upload_service.py  # 文件上传服务（校验、解析、缓存、删除）
+│
 ├── model/
 │   └── factory.py            # 模型工厂（ChatTongyi 聊天 + DashScope 嵌入）
 │
@@ -147,6 +152,7 @@ agent_project/
 ├── utils/                    # 工具模块
 │   ├── chat_session_service.py  # 会话管理（CRUD + JSON 持久化）
 │   ├── config_handler.py     # YAML 配置加载
+│   ├── data_model.py         # 请求/响应 Pydantic 模型
 │   ├── prompt_loader.py      # 提示词文件加载
 │   ├── bootstrap.py          # 启动自检
 │   ├── logger_handler.py     # 日志
@@ -178,15 +184,20 @@ agent_project/
 ┌──────────────────────┐
 │   前端层              │  Streamlit (app.py)  /  外部 axios 项目
 ├──────────────────────┤
-│   API 层             │  FastAPI (server.py)
+│   API 层             │  FastAPI (server.py) — 路由层，只做参数传递
 ├──────────────────────┤
-│   Agent 层           │  ReactAgent + 中间件 Pipeline
+│   服务层              │  ChatService / FileUploadService — 业务逻辑
+├──────────────────────┤
+│   Agent 层           │  ReactAgent + 中间件 Pipeline（8个）
 │                      │  ┌─────────────────────────┐
 │                      │  │ conversation_summarizer  │ ← 记忆压缩
 │                      │  │ model_guard              │ ← 死循环检测
+│                      │  │ monitor_tool             │ ← 工具日志
+│                      │  │ log_before_model         │ ← 模型日志
 │                      │  │ report_prompt_switch     │ ← 提示词切换
 │                      │  │ tool_guard               │ ← 工具调用防护
 │                      │  │ token_collector          │ ← Token 追踪
+│                      │  │ monitor_summary          │ ← 结束汇总
 │                      │  └─────────────────────────┘
 ├──────────────────────┤
 │   工具层             │  RAG检索 · 用户数据 · 天气 · 报告切换
@@ -216,18 +227,24 @@ agent_project/
 
 **报告模式切换**：不走模型自主判断，由工具 `fill_context_for_report` 触发中间件设置 `context["report"] = True`，然后 `report_prompt_switch` 检测到后切换 system prompt。
 
-**会话持久化**：`ChatSessionService` 管理 `data/chat_history/chat_history.json`，Streamlit 和 FastAPI 共享同一套逻辑和数据。
+**会话持久化**：`ChatSessionService` 管理 `data/chat_history/chat_history.json`，Streamlit 和 FastAPI 共享同一套逻辑和数据。标题自动取第一条用户提问，文件上传消息会截掉注入前缀只保留原始问题。
 
 **知识库去重**：`VectorStoreService.load_documents()` 通过 `data/md5.txt` 记录已加载文件哈希，避免重复写入 ChromaDB。
 
-**上下文压缩**：当对话超过 30 轮，自动将前 50% 压缩为摘要插入上下文，控制 token 消耗和延迟。
+**上下文压缩**：当对话超过 30 轮，自动将前 50% 压缩为摘要插入上下文，控制 token 消耗和延迟。摘要失败时保留原始消息，不丢上下文。
+
+**文件上传**：`POST /api/files/upload` 接受 txt/pdf，后端校验大小（≤10MB）、解析文本、缓存到内存。发送消息时通过 `fileIds` 引用，内容自动拼入用户消息。`DELETE /api/files/{id}` 支持取消上传时清理缓存。
+
+**监控防护**：`model_guard` 追踪每次模型调用的计数、耗时和 token 消耗；超 20 次抛 RuntimeError 终止。`tool_guard` 检测连续工具调用，超 5 次注入警告而非抛异常，给模型自我纠正机会。
 
 ## REST API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/health` | 健康检查 |
-| `POST` | `/api/chat` | 发送消息：`{ message }` → `{ reply, sessionId }` |
+| `POST` | `/api/chat` | 发送消息：`{ message, sessionId?, fileIds? }` → `{ reply, sessionId }` |
+| `POST` | `/api/files/upload` | 上传文件（multipart），返回 `{ file: {id, name, size} }` |
+| `DELETE` | `/api/files/{id}` | 移除文件缓存 |
 | `GET` | `/api/sessions` | 获取会话列表 |
 | `GET` | `/api/sessions/{id}` | 获取会话详情 |
 | `POST` | `/api/sessions` | 创建会话 |
